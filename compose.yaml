@@ -1,0 +1,64 @@
+services:
+  h3:
+    image: minimax-h3-comfyui:cu128
+    pull_policy: never
+    network_mode: none
+    init: true
+    user: "${COMIC_UID:-1000}:${COMIC_GID:-1000}"
+    shm_size: 2gb
+    command:
+      - /opt/h3-venv/bin/python
+      - main.py
+      - --listen
+      - 127.0.0.1
+      - --offline
+      - --disable-auto-launch
+      - --front-end-root
+      - /opt/h3/empty-web
+      - --lowvram
+      - --fast-disk
+      - --fp16-vae
+      - --vram-headroom
+      - "1.1"
+      - --reserve-vram
+      - "1.0"
+      - --extra-model-paths-config
+      - /opt/h3/extra_model_paths.yaml
+      - --input-directory
+      - /data/input
+      - --output-directory
+      - /data/h3-output
+      - --user-directory
+      - /data/user
+      - --temp-directory
+      - /tmp/h3
+    healthcheck:
+      test: ["CMD", "/opt/h3-venv/bin/python", "-c", "from urllib.request import ProxyHandler, build_opener; build_opener(ProxyHandler({})).open('http://127.0.0.1:8188/system_stats', timeout=3).close()"]
+      interval: 3s
+      timeout: 4s
+      start_period: 120s
+      retries: 5
+    volumes:
+      - ../deep-learning-gpu/minimax-h3/models:/opt/h3/models:ro
+      - ../deep-learning-gpu/minimax-h3/submit_workflow.py:/opt/h3/submit_workflow.py:ro
+      - ./.studio:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  assemble:
+    image: minimax-h3-comfyui:cu128
+    pull_policy: never
+    network_mode: none
+    runtime: runc
+    user: "${COMIC_UID:-1000}:${COMIC_GID:-1000}"
+    environment:
+      NVIDIA_VISIBLE_DEVICES: void
+    entrypoint: ["/opt/h3-venv/bin/python", "/app/assemble.py"]
+    volumes:
+      - ./assemble.py:/app/assemble.py:ro
+      - ./.studio:/data

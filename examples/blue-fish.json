@@ -1,0 +1,37 @@
+{
+  "title": "蓝鱼的第一跳",
+  "size": [1920, 1080],
+  "fps": 24,
+  "characters": {
+    "蓝鱼": {
+      "description": "A single plump sapphire-blue fish with cobalt scales, a pale round belly and expressive dark eyes.",
+      "reference": "../../deep-learning-gpu/minimax-h3/data/input/blue_fish_start.png"
+    }
+  },
+  "shots": [
+    {
+      "id": "opening",
+      "frames": 24,
+      "motion": "push",
+      "characters": ["蓝鱼"],
+      "subtitle": "它盯着池塘上方，准备起跳。"
+    },
+    {
+      "id": "jump",
+      "frames": 24,
+      "motion": "h3",
+      "characters": ["蓝鱼"],
+      "end_image": "../../deep-learning-gpu/minimax-h3/data/input/blue_fish_apex.png",
+      "prompt": "The fish leaps high out of the pond, arcing up and right and trailing clear droplets. Locked low camera, golden light and nearly static shore. End with the fish suspended clearly above the pond.",
+      "subtitle": "尾巴一甩，它跃出了水面。"
+    },
+    {
+      "id": "apex",
+      "frames": 24,
+      "motion": "hold",
+      "characters": ["蓝鱼"],
+      "image": "../../deep-learning-gpu/minimax-h3/data/input/blue_fish_apex.png",
+      "subtitle": "最高点，整个池塘都在它下方。"
+    }
+  ]
+}
