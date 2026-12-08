@@ -103,10 +103,40 @@ def validate(episode):
     return size, fps
 
 
-def draft(story_path, model, output, backend="ollama"):
+def draft_schema(shot_count):
+    string = {"type": "string"}
+    integer = {"type": "integer"}
+    shot = {
+        "id": string, "frames": integer, "motion": {"enum": ["draw", "h3"]},
+        "characters": {"type": "array", "items": string}, "prompt": string,
+        "speaker": string, "subtitle": string,
+    }
+    shots = {
+        "type": "array", "minItems": shot_count or 1,
+        "items": {"type": "object", "properties": shot, "required": list(shot),
+                  "additionalProperties": False},
+    }
+    if shot_count:
+        shots["maxItems"] = shot_count
+    fields = {
+        "title": string, "size": {"type": "array", "items": integer, "minItems": 2, "maxItems": 2},
+        "fps": {"const": 24},
+        "characters": {"type": "object", "additionalProperties": {
+            "type": "object", "properties": {"description": string}, "required": ["description"],
+            "additionalProperties": False,
+        }},
+        "shots": shots,
+    }
+    return {"type": "object", "properties": fields, "required": list(fields),
+            "additionalProperties": False}
+
+
+def draft(story_path, model, output, backend="ollama", shot_frames=None):
     story = story_path.read_text(encoding="utf-8").strip()
     if not story:
         raise ValueError("Story is empty")
+    if shot_frames and any(count < 1 for count in shot_frames):
+        raise ValueError("Each shot needs at least one frame")
     client = build_opener(ProxyHandler({}))
     instruction = (
         "Turn the story into a motion-comic shot list. Reply with a JSON object only, "
@@ -114,10 +144,15 @@ def draft(story_path, model, output, backend="ollama"):
         "and shots. Each shot must have a unique ASCII id, a positive integer frames, a characters "
         "array naming visible characters, an English visual prompt, and an optional subtitle in the input language. "
         "Set motion to draw for still illustrations or h3 for essential action. "
-        "For dialogue include speaker matching one of the names in characters. "
+        "For dialogue, put the exact spoken words in subtitle and the name in speaker. "
+        "Include both fields as empty strings in a shot without speech. "
+        "Keep dialogue and camera instructions for the same shot together. Do not split them into separate shots. "
+        "Keep every visible character in each shot's characters array. Use h3 for actions such as a character ringing a bell. "
         "Honor the story's shot count, sequence and durations when given. Convert seconds to frames at 24 fps. "
         "Use short action shots and describe camera, action, and composition. Do not invent filesystem paths."
     )
+    if shot_frames:
+        instruction += f" Use exactly {len(shot_frames)} shots with frame counts {shot_frames}, in that order."
     messages = [{"role": "system", "content": instruction}, {"role": "user", "content": story}]
     if backend == "ollama":
         service = "http://127.0.0.1:11434/api/"
@@ -133,7 +168,8 @@ def draft(story_path, model, output, backend="ollama"):
     else:
         url = "http://127.0.0.1:8080/v1/chat/completions"
         payload = {
-            "model": model, "response_format": {"type": "json_object"}, "stream": False,
+            "model": model, "stream": False,
+            "response_format": {"type": "json_object", "schema": draft_schema(len(shot_frames or []))},
             "temperature": 0.2, "messages": messages, "max_tokens": 2048,
         }
     request = Request(url, data=json.dumps(payload).encode(),
@@ -143,6 +179,12 @@ def draft(story_path, model, output, backend="ollama"):
     message = data["message"] if backend == "ollama" else data["choices"][0]["message"]
     episode = json.loads(message["content"])
     validate(episode)
+    if shot_frames:
+        if len(episode["shots"]) != len(shot_frames):
+            raise ValueError(f"The draft must have exactly {len(shot_frames)} shots")
+        episode["fps"] = 24
+        for shot, count in zip(episode["shots"], shot_frames):
+            shot["frames"] = count
     with output.open("x", encoding="utf-8") as handle:
         json.dump(episode, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
@@ -374,6 +416,7 @@ def main():
     plan.add_argument("story", type=Path)
     plan.add_argument("--model", required=True)
     plan.add_argument("--backend", choices=("ollama", "llama.cpp"), default="ollama")
+    plan.add_argument("--frames", nargs="+", type=int, help="Optional exact shot lengths at 24 fps")
     plan.add_argument("--output", type=Path, required=True)
     tts = commands.add_parser("voice", help="Synthesize labeled subtitles with an offline Piper voice")
     tts.add_argument("episode", type=Path)
@@ -384,7 +427,7 @@ def main():
     movie.add_argument("--preset", choices=("preview", "quality"), default="quality")
     args = parser.parse_args()
     if args.command == "plan":
-        draft(args.story, args.model, args.output, args.backend)
+        draft(args.story, args.model, args.output, args.backend, args.frames)
     elif args.command == "voice":
         voice(args.episode.resolve(), args.model.resolve(), args.output.resolve())
     else:

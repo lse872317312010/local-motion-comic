@@ -45,9 +45,12 @@ docker compose run --rm --pull never -d -T --name comic-qwen \
   --model /data/downloads/Qwen2.5-7B-Instruct-Q4_K_M.gguf \
   --alias qwen2.5:7b-instruct --gpu-layers 0 --ctx-size 4096 --threads 4 --parallel 1
 docker exec comic-qwen /opt/h3-venv/bin/python /app/studio.py plan /data/pier-story.txt \
-  --backend llama.cpp --model qwen2.5:7b-instruct --output /data/pier-draft.json
+  --backend llama.cpp --model qwen2.5:7b-instruct --frames 168 22 218 \
+  --output /data/pier-draft.json
 docker stop comic-qwen
 ```
+
+`--frames` 可选。它按 24 fps 固定每个镜头的帧数，参数个数就是镜数。渲染前可在分镜草稿中核对说话人、出场角色和画幅，再补上各镜参考图。
 
 ## 配音和补帧
 
@@ -70,3 +73,32 @@ docker compose run --rm --pull never -T tools /app/rife_compare.py \
 ## 运行环境
 
 Compose 复用 `minimax-h3-comfyui:cu128`、相邻 H3 工程的只读权重和提交脚本。容器禁用外网接口，H3 的 API 在容器内部通过回环地址调用。H3 推理结束后容器退出，MP4 编码、配音和可选的 RIFE 对照都在 CPU 容器内执行。Git 保存源码、分镜和工作流，权重、缓存和成片留在本机。
+
+本机验收用到的本地文件如下。容器命令直接使用已准备好的文件。
+
+- Qwen2.5 7B Q4_K_M，约 4.68 GB。 [GGUF 文件和 SHA-256](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/blob/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf)
+- llama-cpp-python 0.3.38 源码包，约 79.4 MB，从内置的 `vendor/llama.cpp` 编译 CPU 服务器。 [PyPI 源码包](https://pypi.org/project/llama-cpp-python/0.3.38/#files)
+- Piper 1.9.0、ONNX Runtime 1.22.1 和华妍中文音色。 [Piper 安装包](https://pypi.org/project/piper-tts/1.9.0/#files) [华妍 ONNX 和配置](https://huggingface.co/rhasspy/piper-voices/tree/main/zh/zh_CN/huayan/medium)
+- RIFE v4.25，约 22.7 MB。 [RIFE 权重](https://huggingface.co/Comfy-Org/Frame-Interpolation/blob/main/frame_interpolation/rife_v4.25.safetensors)
+
+### 从本地文件重建工具
+
+```bash
+mkdir -p .studio/llama-build
+tar -xzf .studio/downloads/llama_cpp_python-0.3.38.tar.gz \
+  -C .studio/llama-build --strip-components=2 --wildcards 'llama_cpp_python-*/vendor/llama.cpp/*'
+docker compose run --rm --pull never -T --entrypoint /bin/sh tools -c '
+  cmake -S /data/llama-build/llama.cpp -B /data/llama-build/build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DLLAMA_OPENSSL=OFF \
+    -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON \
+    -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF &&
+  cmake --build /data/llama-build/build --target llama-server -j 3
+'
+docker compose run --rm --pull never -T --entrypoint /bin/sh tools -c '
+  env -u PIP_CONSTRAINT -u PIP_BUILD_CONSTRAINT /opt/h3-venv/bin/python -m pip install \
+    --no-index --no-deps --target /data/piper /data/downloads/voice/*.whl
+'
+```
+
+Piper 的 wheels 包含 `piper-tts`、`onnxruntime`、`protobuf 5.29.6`、`flatbuffers 25.2.10`、`pathvalidate 3.3.1`、`coloredlogs 15.0.1` 和 `humanfriendly 10.0`，统一放在 `.studio/downloads/voice/`。Ubuntu x86-64 容器使用支持 Python 3.12 的 wheels。
