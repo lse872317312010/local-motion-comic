@@ -79,37 +79,69 @@ def validate(episode):
         cast = shot.get("characters", [])
         if not isinstance(cast, list) or any(not isinstance(person, str) or person not in characters for person in cast):
             raise ValueError(f"{name}: characters must refer to entries in the episode's character map")
-        for field in ("image", "end_image", "prompt", "subtitle"):
+        for field in ("image", "end_image", "prompt", "subtitle", "audio", "speaker"):
             if field in shot and not isinstance(shot[field], str):
                 raise ValueError(f"{name}: {field} must be a string")
+        if shot.get("speaker") and shot["speaker"] not in cast:
+            raise ValueError(f"{name}: speaker must be one of the shot's characters")
+        seed = shot.get("seed", 0)
+        if type(seed) is not int or not 0 <= seed < 2**64:
+            raise ValueError(f"{name}: seed must be an unsigned 64-bit integer")
+        guides = shot.get("guides", [])
+        if not isinstance(guides, list) or (guides and shot["motion"] != "h3"):
+            raise ValueError(f"{name}: guides must be a list on an H3 action shot")
+        guide_frames = set()
+        for guide in guides:
+            if not isinstance(guide, dict):
+                raise ValueError(f"{name}: each guide needs frame and image")
+            frame = guide.get("frame")
+            if (type(frame) is not int or not 0 < frame < shot["frames"] - 1
+                    or frame in guide_frames or not isinstance(guide.get("image"), str)
+                    or not guide["image"].strip()):
+                raise ValueError(f"{name}: guides need unique intermediate frames and image paths")
+            guide_frames.add(frame)
     return size, fps
 
 
-def draft(story_path, model, output):
+def draft(story_path, model, output, backend="ollama"):
     story = story_path.read_text(encoding="utf-8").strip()
     if not story:
         raise ValueError("Story is empty")
     client = build_opener(ProxyHandler({}))
-    service = "http://127.0.0.1:11434/api/"
-    with client.open(service + "tags", timeout=5) as response:
-        names = {entry["name"] for entry in json.load(response)["models"]}
-    if model not in names:
-        raise ValueError(f"{model} is not installed in local Ollama. Installed: {', '.join(sorted(names)) or 'none'}")
     instruction = (
-        "Turn the story into a vertical motion-comic shot list. Reply with a JSON object only, "
-        "containing title, size [1080,1920], fps 24, characters (name -> object with description), "
+        "Turn the story into a motion-comic shot list. Reply with a JSON object only, "
+        "containing title, size (default [1080,1920]), fps 24, characters (name -> object with description), "
         "and shots. Each shot must have a unique ASCII id, a positive integer frames, a characters "
         "array naming visible characters, an English visual prompt, and an optional subtitle in the input language. "
         "Set motion to draw for still illustrations or h3 for essential action. "
-        "Use short shots and describe camera, action, and composition. Do not invent filesystem paths."
+        "For dialogue include speaker matching one of the names in characters. "
+        "Honor the story's shot count, sequence and durations when given. Convert seconds to frames at 24 fps. "
+        "Use short action shots and describe camera, action, and composition. Do not invent filesystem paths."
     )
-    request = Request(service + "chat", data=json.dumps({
-        "model": model, "format": "json", "stream": False, "keep_alive": 0,
-        "options": {"temperature": 0.2, "num_gpu": 0},
-        "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": story}],
-    }).encode(), headers={"Content-Type": "application/json"})
+    messages = [{"role": "system", "content": instruction}, {"role": "user", "content": story}]
+    if backend == "ollama":
+        service = "http://127.0.0.1:11434/api/"
+        with client.open(service + "tags", timeout=5) as response:
+            names = {entry["name"] for entry in json.load(response)["models"]}
+        if model not in names:
+            raise ValueError(f"{model} is not installed in local Ollama. Installed: {', '.join(sorted(names)) or 'none'}")
+        url = service + "chat"
+        payload = {
+            "model": model, "format": "json", "stream": False, "keep_alive": 0,
+            "options": {"temperature": 0.2, "num_gpu": 0}, "messages": messages,
+        }
+    else:
+        url = "http://127.0.0.1:8080/v1/chat/completions"
+        payload = {
+            "model": model, "response_format": {"type": "json_object"}, "stream": False,
+            "temperature": 0.2, "messages": messages, "max_tokens": 2048,
+        }
+    request = Request(url, data=json.dumps(payload).encode(),
+                      headers={"Content-Type": "application/json"})
     with client.open(request, timeout=600) as response:
-        episode = json.loads(json.load(response)["message"]["content"])
+        data = json.load(response)
+    message = data["message"] if backend == "ollama" else data["choices"][0]["message"]
+    episode = json.loads(message["content"])
     validate(episode)
     with output.open("x", encoding="utf-8") as handle:
         json.dump(episode, handle, ensure_ascii=False, indent=2)
@@ -117,12 +149,12 @@ def draft(story_path, model, output):
     print(output)
 
 
-def import_image(name, directory):
+def import_asset(name, directory):
     if not name:
         return None
     source = (directory / name).resolve()
     if not source.is_file():
-        raise ValueError(f"Image does not exist: {source}")
+        raise ValueError(f"Asset does not exist: {source}")
     data = source.read_bytes()
     target = STATE / "input" / (sha256(data).hexdigest() + source.suffix.lower())
     if not target.exists():
@@ -132,7 +164,55 @@ def import_image(name, directory):
     return target
 
 
-def make_graph(template, shot, first, last, size, fps, preset):
+def voice(episode_path, model, output):
+    episode = read_json(episode_path)
+    validate(episode)
+    if output.exists():
+        raise ValueError(f"Output already exists: {output}")
+    config = model.with_suffix(model.suffix + ".json")
+    if not model.is_file() or not config.is_file():
+        raise ValueError("Piper needs a local ONNX model and its adjacent .onnx.json file")
+    if not (STATE / "piper" / "piper").is_dir():
+        raise ValueError("Install the offline Piper wheels into .studio/piper first")
+    voices = STATE / "voices"
+    voices.mkdir(parents=True, exist_ok=True)
+    model_key = sha256(sha256(model.read_bytes()).digest() + config.read_bytes()).hexdigest()
+
+    def rebase(item, *fields):
+        for field in fields:
+            if item.get(field):
+                source = (episode_path.parent / item[field]).resolve()
+                item[field] = os.path.relpath(source, output.parent)
+
+    for character in episode.get("characters", {}).values():
+        rebase(character, "reference")
+    for shot in episode["shots"]:
+        rebase(shot, "image", "end_image", "audio")
+        for guide in shot.get("guides", []):
+            rebase(guide, "image")
+        subtitle = shot.get("subtitle", "").strip()
+        if not (subtitle and shot.get("speaker")) or shot.get("audio"):
+            continue
+        key = sha256((model_key + subtitle).encode()).hexdigest()
+        audio = voices / f"{key}.wav"
+        if not audio.is_file():
+            with TemporaryDirectory(dir=voices) as folder:
+                wav = Path(folder) / "speech.wav"
+                run(*COMPOSE, "run", "--rm", "--pull", "never", "-T",
+                    "-e", "PYTHONPATH=/data/piper", "-v", f"{model}:/voice.onnx:ro",
+                    "-v", f"{config}:/voice.onnx.json:ro",
+                    "tools", "-m", "piper",
+                    "-m", "/voice.onnx", "-f", "/data/" + str(wav.relative_to(STATE)),
+                    "--volume", "0.8", "--sentence-silence", "0.18", input=subtitle + "\n")
+                wav.replace(audio)
+        shot["audio"] = os.path.relpath(audio, output.parent)
+    with output.open("x", encoding="utf-8") as handle:
+        json.dump(episode, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    print(output)
+
+
+def make_graph(template, shot, first, last, guides, size, fps, preset):
     graph = json.loads(template)
     upright = size[1] > size[0]
     if preset == "preview":
@@ -143,6 +223,7 @@ def make_graph(template, shot, first, last, size, fps, preset):
     length = 5 + ((needed - 5 + 16) // 17) * 17
     graph["8"]["inputs"].update(width=width, height=height, length=length, prompt=shot["prompt"])
     graph["11"]["inputs"]["steps"] = steps
+    graph["12"]["inputs"]["noise_seed"] = shot.get("seed", 0)
     for field, source, loader, scaler in (
         ("first_frame", first, "17", "19"),
         ("last_frame", last, "18", "23"),
@@ -154,6 +235,25 @@ def make_graph(template, shot, first, last, size, fps, preset):
         else:
             graph[loader]["inputs"]["image"] = source.name
             graph[scaler]["inputs"].update(width=width, height=height)
+    conditioning = ["8", 0]
+    anchored = set()
+    for index, (frame, image) in enumerate(guides, 100):
+        model_frame = round(frame * (length - 1) / (shot["frames"] - 1))
+        if model_frame in anchored or not 0 < model_frame < length - 1:
+            raise ValueError(f"{shot['id']}: two anchors share an H3 frame at this output rate")
+        anchored.add(model_frame)
+        loader, scaler, guide = (str(index * 3 + offset) for offset in range(3))
+        graph[loader] = {"class_type": "LoadImage", "inputs": {"image": image.name}}
+        graph[scaler] = {"class_type": "ImageScale", "inputs": {
+            "image": [loader, 0], "upscale_method": "lanczos",
+            "width": width, "height": height, "crop": "center",
+        }}
+        graph[guide] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": conditioning, "vae": ["4", 0], "latent": ["8", 1],
+            "image": [scaler, 0], "frame_idx": model_frame,
+        }}
+        conditioning = [guide, 0]
+    graph["9"]["inputs"]["conditioning"] = conditioning
     return graph, length
 
 
@@ -205,16 +305,23 @@ def render_serial(episode, episode_path, size, fps, preset):
     for original in episode["shots"]:
         shot = {key: original[key] for key in ("id", "frames", "motion")}
         shot["subtitle"] = original.get("subtitle", "")
+        shot["speaker"] = original.get("speaker", "")
+        audio = import_asset(original.get("audio"), episode_path.parent)
+        if audio is not None:
+            shot["audio"] = str(audio.relative_to(STATE))
         characters = [casts[person] for person in original.get("characters", [])]
         reference = characters[0].get("reference") if len(characters) == 1 else None
-        first = import_image(original.get("image") or reference, episode_path.parent)
+        first = import_asset(original.get("image") or reference, episode_path.parent)
         if shot["motion"] in ("h3", "draw"):
-            last = import_image(original.get("end_image"), episode_path.parent)
+            last = import_asset(original.get("end_image"), episode_path.parent)
+            guides = [(entry["frame"], import_asset(entry["image"], episode_path.parent))
+                      for entry in sorted(original.get("guides", []), key=lambda entry: entry["frame"])]
+            shot["seed"] = original.get("seed", 0)
             descriptions = [character.get("description", "") for character in characters]
             shot["prompt"] = " ".join(filter(None, [*descriptions, original.get("prompt", "")]))
             if not shot["prompt"]:
                 raise ValueError(f"{shot['id']}: H3 needs a visual prompt or character description")
-            graph, length = make_graph(template, shot, first, last, size, fps, preset)
+            graph, length = make_graph(template, shot, first, last, guides, size, fps, preset)
             key = sha256((backend + json.dumps(graph, sort_keys=True)).encode()).hexdigest()
             cache = STATE / "cache" / key
             if len(list(cache.glob("frame_*.png"))) != length:
@@ -263,16 +370,23 @@ def render_serial(episode, episode_path, size, fps, preset):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    plan = commands.add_parser("plan", help="Turn a story into JSON using an installed Ollama model")
+    plan = commands.add_parser("plan", help="Turn a story into JSON using a local language model")
     plan.add_argument("story", type=Path)
     plan.add_argument("--model", required=True)
+    plan.add_argument("--backend", choices=("ollama", "llama.cpp"), default="ollama")
     plan.add_argument("--output", type=Path, required=True)
+    tts = commands.add_parser("voice", help="Synthesize labeled subtitles with an offline Piper voice")
+    tts.add_argument("episode", type=Path)
+    tts.add_argument("--model", type=Path, required=True)
+    tts.add_argument("--output", type=Path, required=True)
     movie = commands.add_parser("render", help="Render an episode JSON to MP4")
     movie.add_argument("episode", type=Path)
     movie.add_argument("--preset", choices=("preview", "quality"), default="quality")
     args = parser.parse_args()
     if args.command == "plan":
-        draft(args.story, args.model, args.output)
+        draft(args.story, args.model, args.output, args.backend)
+    elif args.command == "voice":
+        voice(args.episode.resolve(), args.model.resolve(), args.output.resolve())
     else:
         print(render(args.episode.resolve(), args.preset))
 

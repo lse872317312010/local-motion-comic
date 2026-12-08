@@ -1,0 +1,61 @@
+{
+  "title": "湖畔铃声",
+  "size": [
+    1344,
+    768
+  ],
+  "fps": 24,
+  "characters": {
+    "小铃": {
+      "description": "The same young woman on the left with a short silver bob and sunny yellow hooded raincoat."
+    },
+    "阿岚": {
+      "description": "The same young man on the right with short black hair, a royal-blue knitted scarf and olive coat."
+    }
+  },
+  "shots": [
+    {
+      "id": "dawn",
+      "frames": 168,
+      "motion": "push",
+      "image": "../.studio/validation/pier-assets/first.png",
+      "characters": [
+        "小铃",
+        "阿岚"
+      ],
+      "speaker": "小铃",
+      "subtitle": "再听一次吧。明早，船就要开了。"
+    },
+    {
+      "id": "bell",
+      "frames": 22,
+      "motion": "h3",
+      "image": "../.studio/validation/pier-assets/first.png",
+      "end_image": "../.studio/validation/pier-assets/last.png",
+      "guides": [
+        {
+          "frame": 10,
+          "image": "../.studio/validation/pier-assets/guide.png"
+        }
+      ],
+      "seed": 39,
+      "characters": [
+        "小铃",
+        "阿岚"
+      ],
+      "prompt": "Hand-drawn anime at sunrise. The young woman gently taps the small brass bell with one finger and smiles. The bell sways slightly. The young man watches and his blue scarf moves faintly in the lake breeze. Tiny ripples catch the morning light. Maintain the faces, hair and clothes, retain the side-on waist-up framing and stable camera. No letters, logos or subtitles."
+    },
+    {
+      "id": "promise",
+      "frames": 218,
+      "motion": "pan",
+      "image": "../.studio/validation/pier-assets/last.png",
+      "characters": [
+        "小铃",
+        "阿岚"
+      ],
+      "speaker": "阿岚",
+      "subtitle": "好。等我们回来，再听它响一次。"
+    }
+  ]
+}

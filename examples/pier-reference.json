@@ -1,0 +1,17 @@
+{
+  "title": "湖畔铃声参考图",
+  "size": [
+    1344,
+    768
+  ],
+  "fps": 24,
+  "shots": [
+    {
+      "id": "pier-reference",
+      "motion": "draw",
+      "frames": 1,
+      "prompt": "Original hand-drawn anime film frame with a clean cinematic composition and consistent cel shading. A quiet lakeside wooden pier at golden sunrise and a small brass bell resting on a flat wooden rail in the middle. Exactly TWO young adult travelers in a wide side-on shot, framed waist up. On the left, a young woman with a short silver bob and a sunny yellow raincoat, half smiling, her open palm near the bell. On the right, a young man with short black hair, a vivid royal-blue knitted scarf and muted olive coat, turning to the woman. Both faces are well lit and visible. Detailed warm lake reflections and distant green trees. Crisp hand-drawn lines, original character designs, stable camera, no lettering, no subtitles, no logos, no balloons.",
+      "seed": 27
+    }
+  ]
+}

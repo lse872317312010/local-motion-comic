@@ -1,3 +1,12 @@
+x-offline-cpu: &offline-cpu
+  image: minimax-h3-comfyui:cu128
+  pull_policy: never
+  network_mode: none
+  runtime: runc
+  user: "${COMIC_UID:-1000}:${COMIC_GID:-1000}"
+  environment:
+    NVIDIA_VISIBLE_DEVICES: void
+
 services:
   h3:
     image: minimax-h3-comfyui:cu128
@@ -51,14 +60,17 @@ services:
               capabilities: [gpu]
 
   assemble:
-    image: minimax-h3-comfyui:cu128
-    pull_policy: never
-    network_mode: none
-    runtime: runc
-    user: "${COMIC_UID:-1000}:${COMIC_GID:-1000}"
-    environment:
-      NVIDIA_VISIBLE_DEVICES: void
+    <<: *offline-cpu
     entrypoint: ["/opt/h3-venv/bin/python", "/app/assemble.py"]
     volumes:
       - ./assemble.py:/app/assemble.py:ro
+      - ./.studio:/data
+
+  tools:
+    <<: *offline-cpu
+    profiles: [tools]
+    entrypoint: ["/opt/h3-venv/bin/python"]
+    volumes:
+      - ./studio.py:/app/studio.py:ro
+      - ./rife_compare.py:/app/rife_compare.py:ro
       - ./.studio:/data
